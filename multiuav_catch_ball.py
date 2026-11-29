@@ -3,7 +3,6 @@ import rockit as r
 import numpy as np
 import scipy.spatial as sp
 import matplotlib.pyplot as plt
-from fontTools.ttLib.tables import T_S_I__2
 
 g = 9.81
 
@@ -151,12 +150,12 @@ def create_stage(ocp, t0, tf, m_d, m_l, N, A, b, catch =False):
     stage.subject_to(-pb[2] <= h_max)                                       # max height of flight space
     stage.subject_to(-p1[2] >= h_min)                                       # min altitude
     stage.subject_to(-p2[2] >= h_min)                                       # min altitude
-    stage.subject_to(-pb[2] >= 0)                                           # physical constraint ( floor )
-    stage.subject_to(ca.norm_2(p1[:2] - p2[:2]) >= d_min)                   # min distance between drones
-    stage.subject_to(tau1 > tau_min)                                        # positive tension
-    stage.subject_to(tau2 > tau_min)                                        # positive tension
-    stage.subject_to(ca.dot(ez,e1) >= ca.norm_2(T1) * ca.cos(beta_max))     # tension tilt angle constraint
-    stage.subject_to(ca.dot(ez,e2) >= ca.norm_2(T2) * ca.cos(beta_max))     # tension tilt angle constraint
+    stage.subject_to(-pb[2] >= 0, grid='integrator_roots')                  # physical constraint ( floor )
+    stage.subject_to(ca.sumsqr(p1[:2] - p2[:2]) >= d_min**2)                # min distance between drones
+    stage.subject_to(tau1 > tau_min, grid='integrator_roots')               # positive tension
+    stage.subject_to(tau2 > tau_min, grid='integrator_roots')               # positive tension
+    stage.subject_to(ca.dot(ez,T1) >= ca.norm_2(T1) * ca.cos(beta_max), grid='integrator_roots')     # tension tilt angle constraint
+    stage.subject_to(ca.dot(ez,T2) >= ca.norm_2(T2) * ca.cos(beta_max), grid='integrator_roots')     # tension tilt angle constraint
 
     po = vo = None
     if catch:
@@ -210,8 +209,8 @@ ocp.subject_to(stage1.at_tf(ca.sumsqr(s1['pb']-s1['po'])) <= eps_catch )
 
 # Stage 1 - Cost function
 stage1.add_objective(stage1.T)
-stage1.add_objective(stage1.integral(w_u * (ca.sumsqr(s1['u1']) + ca.sumsqr(s1['u2']))
-                                   + w_v * (ca.sumsqr(s1['vb'] - s1['vo']))))
+stage1.add_objective(w_v * stage1.at_tf(ca.sumsqr(s1['vb'] - s1['vo'])))
+stage1.add_objective(stage1.integral(w_u * (ca.sumsqr(s1['u1']) + ca.sumsqr(s1['u2']))))
 
 # Stage 2 - Stopping
 s2 = create_stage(ocp, t0=r.FreeTime(t1_guess), tf=r.FreeTime(t2_guess),m_d=m_d, m_l=m_b+m_o, N=N2, A=A, b=b)
@@ -258,9 +257,9 @@ stage2.set_initial(s2['tau2'], tau_0)
 opts = {"expand": True,
         "verbose": False,
         "print_time": True,
-        "error_on_fail": False,
+        "error_on_fail": True,
         "ipopt": {"linear_solver": "mumps",  # "ma57" is faster!
-                  "max_iter": 2000,
+                  "max_iter": 1000,
                   'print_level': 5,
                   'sb': 'yes',  # Suppress IPOPT banner
                   'tol': 1e-6,
@@ -271,11 +270,10 @@ try:
     sol = ocp.solve()
     T1 = sol.value(stage1.T)
     T2 = sol.value(stage2.T)
-    print(f"T1 = {T1}", f" T2 ={T2}")
-except RecursionError as e:
+    print(f"T1 = {T1:.3f} s, T2 = {T2:.3f} s")
+except RuntimeError:
     sol = ocp.non_converged_solution
     ocp.show_infeasibilities(1e-6)  # constraints violated by more than 1e-6
-    print(e)
 
 stats = sol.stats
 print(f"\n{stats['return_status']} after {stats['iter_count']} iterations")
@@ -283,24 +281,10 @@ print(f"\n{stats['return_status']} after {stats['iter_count']} iterations")
 if not stats['success']:
     print("*** Not converged: plots show the last iterate, not an optimum ***")
 
+# Debugging
 ocp.spy()
-ocp.jacobian()
-ocp.hessian()
-ocp.is_parameter_appearing_in_sys()
-ocp.gist()
-ocp.debug()
 
-# Structural rank of the equality-constraint Jacobian: rank < rows means some
-# equalities are redundant (e.g. rows that are identically 0 = 0)
-opti = ocp._method.opti
-eq = np.where(ca.DM(sol.value(opti.lbg)).full().ravel()
-              == ca.DM(sol.value(opti.ubg)).full().ravel())[0]
-J_eq = ca.DM.ones(J_sp)[eq.tolist(), :]
-print(f"equality Jacobian: {len(eq)} rows, structural rank {ca.sprank(J_eq.sparsity())}")
-
-# =============================================================================
 # Post-processing
-# =============================================================================
 def sample(key, grid='integrator', stages=(s1, s2)):
     '''Sample a dict entry ('p1', 'u1', ...) or a function of the stage dict
     (lambda s: ...) over the given stages and join them in time.'''
@@ -311,9 +295,6 @@ def sample(key, grid='integrator', stages=(s1, s2)):
         t, x = sol(s['stage']).sample(expr, grid=grid, **kw)
         ts.append(t); xs.append(x)
     return np.concatenate(ts), np.concatenate(xs)
-
-T1 = float(sol.value(stage1.T))
-T2 = float(sol.value(stage2.T))
 
 def finish(axs, title):
     '''Catch marker, grid and labels for a column of time plots.'''
@@ -326,9 +307,11 @@ def finish(axs, title):
     plt.tight_layout()
 
 # Catch summary (last sample of stage 1)
-_, pb_1 = sample('pb', stages=(s1,));  _, po_1 = sample('po', stages=(s1,))
-_, vb_1 = sample('vb', stages=(s1,));  _, vo_1 = sample('vo', stages=(s1,))
-print(f"T1 = {T1:.3f} s, T2 = {T2:.3f} s")
+_, pb_1 = sample('pb', stages=(s1,))
+_, po_1 = sample('po', stages=(s1,))
+_, vb_1 = sample('vb', stages=(s1,))
+_, vo_1 = sample('vo', stages=(s1,))
+
 print(f"catch: |pb-po| = {np.linalg.norm(pb_1[-1]-po_1[-1]):.3f} m, "
       f"|vb-vo| = {np.linalg.norm(vb_1[-1]-vo_1[-1]):.3f} m/s, "
       f"basket altitude = {-pb_1[-1, 2]:.2f} m")
