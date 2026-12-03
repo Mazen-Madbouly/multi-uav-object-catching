@@ -9,44 +9,45 @@ from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 g = 9.81
 
 # Parameters
-m_d = 2.0          # drone mass (kg)
-m_b = 0.6          # basket mass (kg)
-m_o = 0.2         # ball mass (kg)
+m_d = 2.0                   # drone mass (kg)
+m_b = 0.6                   # basket mass (kg)
+m_o = 0.5                   # ball mass (kg)
 
-k  = 39.4939967    # cable spring coefficient
-c  = -1.54306249   # cable damping coefficient
-l0 = 1.348774      # cable natural length
+k  = 500                    # cable spring coefficient
+c  = 3.5                    # cable damping coefficient
+l0 = 1.5                    # cable natural length
 
 # Hyperparameters
 dt1guess = 1
 dt2guess = 3
 t1_guess = dt1guess
 t2_guess = t1_guess + dt2guess
-w_u = 10               # weight on thrust magnitude in cost function
-w_v = 1000             # weight on relative velocity magnitude in cost function
+w_u = 1                     # weight on thrust magnitude in cost function
+w_v = 100                   # weight on relative velocity magnitude in cost function
 
 # Simulation parameters
-N1 = 30     # phase 1 sampled points
-N2 = 15     # phase 2 sampled points
+N1 = 60                     # phase 1 sampled points
+N2 = 30                     # phase 2 sampled points
 
 # Initial & terminal conditions
-h0 = 0.3                   # initial altitude of basket
-alpha0 = np.deg2rad(20)    # initial cable angle from vertical
+h0 = 1                      # initial altitude of basket
+alpha0 = np.deg2rad(15)     # initial cable angle from vertical
 
 tau_0 = m_b*g / (2*ca.cos(alpha0))
 L0    = l0 + tau_0 / k
+
 u1_0  = ca.vertcat(0,  tau_0*ca.sin(alpha0), -(m_d*g + tau_0*ca.cos(alpha0)))
 u2_0  = ca.vertcat(0, -tau_0*ca.sin(alpha0), -(m_d*g + tau_0*ca.cos(alpha0)))
 
 p1_0 = ca.vertcat(0,  L0*ca.sin(alpha0), -(h0+L0*ca.cos(alpha0)))
 p2_0 = ca.vertcat(0, -L0*ca.sin(alpha0), -(h0+L0*ca.cos(alpha0)))
 pb_0 = ca.vertcat(0, 0, -h0)
-po_0 = ca.vertcat(-5, 0, -3)
+po_0 = ca.vertcat(0, 0, -6)
 
 v1_0 = ca.vertcat(0, 0, 0)
 v2_0 = ca.vertcat(0, 0, 0)
 vb_0 = ca.vertcat(0, 0, 0)
-vo_0 = ca.vertcat(4, 0, -5)
+vo_0 = ca.vertcat(0, 0, 0)
 
 a1_0 = ca.vertcat(0, 0, 0)
 a2_0 = ca.vertcat(0, 0, 0)
@@ -120,8 +121,8 @@ def create_stage(ocp, t0, tf, m_d, m_l, N, A, b, catch =False):
     l2 = pb - p2
     e1 = l1 / ca.norm_2(l1)
     e2 = l2 / ca.norm_2(l2)
-    tau1 = k * (ca.norm_2(l1) - l0) + c * ca.dot(e1,vb-v1)
-    tau2 = k * (ca.norm_2(l2) - l0) + c * ca.dot(e2,vb-v2)
+    tau1 = k * (ca.norm_2(l1) - l0) + c * (vb-v1)
+    tau2 = k * (ca.norm_2(l2) - l0) + c * (vb-v2)
     T1 = tau1 * e1
     T2 = tau2 * e2
     a1 = (md*g*ez + T1 + u1)/md
@@ -156,8 +157,8 @@ def create_stage(ocp, t0, tf, m_d, m_l, N, A, b, catch =False):
     stage.subject_to(-p2[2] >= h_min)                                       # min altitude
     stage.subject_to(-pb[2] >= 0)                                           # physical constraint ( floor )
     stage.subject_to(ca.sumsqr(p1[:2] - p2[:2]) >= d_min**2)                # min distance between drones
-    stage.subject_to(ca.norm_2(l1) - l0 <= 0.6,grid='control')
-    stage.subject_to(ca.norm_2(l2) - l0 <= 0.6,grid='control')
+    stage.subject_to(ca.norm_2(l1) - l0 <= 0.05)
+    stage.subject_to(ca.norm_2(l2) - l0 <= 0.05)
     stage.subject_to(tau1 >= tau_min)                                       # positive tension
     stage.subject_to(tau2 >= tau_min)                                       # positive tension
     # TODO: Take into account that tension tilt constraint should be with z-axis in body-frame.
@@ -177,8 +178,8 @@ def create_stage(ocp, t0, tf, m_d, m_l, N, A, b, catch =False):
         stage.set_der(vo, ao)
 
     # Method
-    #stage.method(r.MultipleShooting(N=N, M=2, intg='rk'))
-    stage.method(r.DirectCollocation(N=N, M=2, degree=3, scheme='radau'))
+    stage.method(r.MultipleShooting(N=N, M=2, intg='rk'))
+    #stage.method(r.DirectCollocation(N=N, M=2, degree=3, scheme='radau'))
 
     return dict(stage=stage, ml=ml, p1=p1, p2=p2, pb=pb, po=po, v1=v1, v2=v2,
                 vb=vb,vo=vo, a1=a1, a2=a2, ab=ab, u1=u1, u2=u2, tau1=tau1, tau2=tau2)
@@ -257,7 +258,7 @@ stage2.set_initial(s2['u2'], u2_0)
 opts = {"expand": True,
         "verbose": False,
         "print_time": True,
-        "error_on_fail": True,
+        "error_on_fail": False,
         "ipopt": {"linear_solver": "mumps",  # "ma57" is faster!
                   "max_iter": 1000,
                   'print_level': 5,
@@ -359,9 +360,9 @@ def decorate(fig, axs, title):
 T1, T2 = sol.value(stage1.T), sol.value(stage2.T)
 
 for s in (s1, s2):
-    s['tau'] = ca.vertcat(s['tau1'], s['tau2'])                    # tensions: explicit functions of the states
+    s['tau'] = ca.vertcat(s['tau1'], s['tau2'])
 
-alt  = lambda p: -p[:, 2]                                                # NED -> altitude
+alt  = lambda p: -p[:, 2]                                                        # NED -> altitude
 nrm  = lambda x: np.linalg.norm(x, axis=1)
 tilt = lambda p, pb: np.rad2deg(np.arccos((pb[:, 2] - p[:, 2]) / nrm(pb - p)))   # cable angle from vertical
 margin = lambda p: np.max(p[:, :2] @ A.T - b, axis=1)                            # flight space: <= 0 inside
@@ -381,10 +382,10 @@ _, p2k = sample('p2', grid='control')
 _, pbk = sample('pb', grid='control')
 tu,u1  = sample('u1', grid='control')
 _, u2  = sample('u2', grid='control')
-tc,p1c = sample('p1', grid=CGRID)                                           # Collecation grid
-_, p2c = sample('p2', grid=CGRID)                                           # Collecation grid
-_, pbc = sample('pb', grid=CGRID)                                           # Collecation grid
-_, tauc= sample('tau',grid=CGRID)                                           # Collecation grid
+tc,p1c = sample('p1', grid=CGRID)
+_, p2c = sample('p2', grid=CGRID)
+_, pbc = sample('pb', grid=CGRID)
+_, tauc= sample('tau',grid=CGRID)
 to,po  = sample('po', stages=(s1,))
 _, vo  = sample('vo', stages=(s1,))
 _, pb1 = sample('pb', stages=(s1,))
@@ -404,11 +405,11 @@ print(f"min basket altitude: {alt(pb).min():.3f} m, cable stretch |l| - l0: "
 print(f"max flight-space margin: {max(margin(p).max() for p in (p1, p2, pb)):.3f} m (<= 0 inside)")
 
 # 1) Trajectories: 3D with flight-space prism and h_max, top view
-fig = plt.figure(figsize=(14, 6), layout='constrained')
-ax3 = fig.add_subplot(1, 2, 1, projection='3d')
-ax2 = fig.add_subplot(1, 2, 2)
-poly = v_poly[hull.vertices]                                             # counter-clockwise vertices
-ring = np.vstack([poly, poly[:1]])
+fig   = plt.figure(figsize=(14, 6), layout='constrained')
+ax3   = fig.add_subplot(1, 2, 1, projection='3d')
+ax2   = fig.add_subplot(1, 2, 2)
+poly  = v_poly[hull.vertices]                                             # counter-clockwise vertices
+ring  = np.vstack([poly, poly[:1]])
 walls = [[(*poly[i], 0), (*poly[j], 0), (*poly[j], h_max), (*poly[i], h_max)]
          for i, j in zip(range(len(poly)), np.roll(np.arange(len(poly)), -1))]
 ax3.add_collection3d(Poly3DCollection(walls, facecolor='0.5', alpha=0.08, edgecolor='0.6', lw=0.5))
@@ -439,8 +440,8 @@ fig.suptitle('Trajectories (dots: control grid)')
 
 # 2) Positions (dots: control grid)
 fig, axs = plt.subplots(3, 1, sharex=True, figsize=(9, 7), layout='constrained')
-for j, (ylabel, f) in enumerate((('x [m]', lambda p: p[:, 0]), ('y [m]', lambda p: p[:, 1]),
-                                 ('altitude [m]', alt))):
+for j, (ylabel, f) in enumerate((
+    ('x [m]', lambda p: p[:, 0]), ('y [m]', lambda p: p[:, 1]),('altitude [m]', alt))):
     for p, pk, name in ((p1, p1k, '1'), (p2, p2k, '2'), (pb, pbk, 'b')):
         axs[j].plot(t, f(p), color=col[name], label=f'p{name}')
         axs[j].plot(tk, f(pk), 'o', ms=3, color=col[name])
